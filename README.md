@@ -1,97 +1,101 @@
 # SDU Library Booking
 
-Сервис бронирования учебных помещений библиотеки SDU. Студент выбирает комнату на плане этажа, видит свободное время и бронирует один фиксированный интервал. Координатор ведёт каталог. Когда два человека одновременно выбирают одну комнату на одно время, подтверждение получает только один из них.
+**English** · [Русский](README.ru.md)
 
-**Для демонстрации** откройте [сайт](http://127.0.0.1:8000/) и [Swagger UI](http://127.0.0.1:8000/docs) в соседних вкладках. Для подготовки доклада начните с [плана на 15 минут](#defense). Для запуска на новом компьютере перейдите к [инструкции Docker Compose](#run).
+A booking service for study rooms at the SDU library. A student picks a room on the floor plan, sees the available times and books one fixed time slot. A coordinator maintains the catalogue. When two people choose the same room at the same time, only one of them receives a confirmation.
 
-## Навигация
+**For a demo**, open the [site](http://127.0.0.1:8000/) and [Swagger UI](http://127.0.0.1:8000/docs) in adjacent tabs. To prepare the talk, start with the [15-minute plan](#defense). To run the project on a new computer, go to the [Docker Compose instructions](#run).
 
-- [Предметная область и права доступа](#domain)
-- [Архитектура и структура репозитория](#architecture)
-- [Хранение данных и запуск схемы](#storage)
-- [Регистрация, пароль и JWT](#identity)
-- [Путь бронирования и конкурентные запросы](#workflow)
-- [Карта, каталог и состояние браузера](#frontend)
-- [Справочник HTTP API](#api)
-- [Запуск, конфигурация и диагностика](#run)
-- [Автоматические тесты](#tests)
-- [Защита на 15 минут и вопросы комиссии](#defense)
+## Contents
+
+- [Domain and access rights](#domain)
+- [Architecture and repository structure](#architecture)
+- [Data storage and schema startup](#storage)
+- [Registration, passwords and JWT](#identity)
+- [The booking flow and concurrent requests](#workflow)
+- [Map, catalogue and browser state](#frontend)
+- [HTTP API reference](#api)
+- [Running, configuration and troubleshooting](#run)
+- [Automated tests](#tests)
+- [15-minute defence and examiners' questions](#defense)
 
 <a id="domain"></a>
 
-## 1. Что бронируем и кто может это делать
+## 1. What can be booked, and by whom
 
-Проект реализует тему №4 **Study Room Booking**. Единица бронирования — одно физическое помещение, одна календарная дата и одно время начала. Две соседние групповые комнаты имеют одинаковую вместимость, но разные идентификаторы. Их можно занять одновременно.
+The project implements topic No. 4, **Study Room Booking**. The unit of booking is one physical room, one calendar date and one start time. The two adjacent group rooms have the same capacity but different identifiers, so they can be occupied at the same time.
 
-| Этаж | Обозначение на плане | Помещение | Участники |
+| Floor | Label on the plan | Room | Participants |
 |---|---|---|---|
-| 1 | Г1 | Комната для групповых занятий №1 | 3–6 |
-| 1 | Г2 | Комната для групповых занятий №2 | 3–6 |
-| 1 | К1 | Конференц-зал для встреч и лекций | 7–20 |
-| 2 | К2 | Большой конференц-зал | От 20 |
+| 1 | G1 | Group study room 1 | 3–6 |
+| 1 | G2 | Group study room 2 | 3–6 |
+| 1 | C1 | Conference hall for meetings and lectures | 7–20 |
+| 2 | C2 | Large conference hall | 20 or more |
 
-Для К2 верхняя вместимость не была указана в задании. API возвращает `max_participants: null`. Число участников при этом помещается в целое поле PostgreSQL. Читальный зал обозначен на плане как общая зона. Бронированию подлежат четыре выделенных помещения.
+The labels above are those of the English interface. The Russian interface shows Г1, Г2, К1 and К2; the Kazakh one shows Т1, Т2, К1 and К2.
 
-| Действие | Гость | Читатель | Координатор |
+The assignment gave no upper capacity for C2, so the API returns `max_participants: null`. The number of participants must still fit a PostgreSQL integer column. The reading room is marked on the plan as a common area. Only the four designated rooms can be booked.
+
+| Action | Guest | Reader | Coordinator |
 |---|---|---|---|
-| Посмотреть каталог, план и расписание | Да | Да | Да |
-| Создать бронь и посмотреть свою историю | Требуется вход | Да | Да |
-| Отменить свою бронь | Требуется вход | Да | Да |
-| Отменить бронь другого пользователя | Нет | Нет | Нет |
-| Создать, изменить или архивировать помещение | Нет | Нет | Да |
+| View the catalogue, plan and schedule | Yes | Yes | Yes |
+| Create a booking and view own history | Sign-in required | Yes | Yes |
+| Cancel own booking | Sign-in required | Yes | Yes |
+| Cancel another user's booking | No | No | No |
+| Create, edit or archive a room | No | No | Yes |
 
-Роль назначается администратором базы после регистрации. Публичная регистрация всегда создаёт читателя. Описание приоритета библиотечных встреч в каталоге носит информационный характер. Автоматического вытеснения уже подтверждённой брони в проекте нет.
+The database administrator assigns the role after registration. Public registration always creates a reader. The catalogue's note about library meetings having priority is informational: the project does not automatically displace a confirmed booking.
 
 <a id="architecture"></a>
 
-## 2. Архитектура приложения
+## 2. Application architecture
 
-Браузер обращается к одному адресу. По пути `/` FastAPI отдаёт HTML, по путям `/rooms`, `/auth` и `/bookings` обрабатывает JSON-запросы. Uvicorn принимает HTTP-соединения и запускает FastAPI как ASGI-приложение. Только сервер соединяется с PostgreSQL.
+The browser talks to a single address. FastAPI serves HTML at `/` and handles JSON requests at `/rooms`, `/auth` and `/bookings`. Uvicorn accepts HTTP connections and runs FastAPI as an ASGI application. Only the server connects to PostgreSQL.
 
 ```mermaid
 flowchart LR
-    U["Браузер студента или координатора"] -->|GET /| S["FastAPI · статические файлы"]
+    U["Student's or coordinator's browser"] -->|GET /| S["FastAPI · static files"]
     S -->|HTML, CSS, JavaScript| U
-    U -->|fetch · JSON и Bearer JWT| A["FastAPI · три маршрутизатора"]
-    A -->|параметризованный SQL через psycopg| P[("PostgreSQL")]
-    P -->|строки и ограничения| A
-    A -->|JSON и HTTP-статус| U
+    U -->|fetch · JSON and Bearer JWT| A["FastAPI · three routers"]
+    A -->|parameterised SQL via psycopg| P[("PostgreSQL")]
+    P -->|rows and constraints| A
+    A -->|JSON and HTTP status| U
 ```
 
-**Граница ответственности.** Клиент знает выбранный этаж, показывает карту и подсказывает допустимый размер группы. FastAPI принимает окончательное решение о правах, времени и вместимости. PostgreSQL хранит результат между перезапусками и гарантирует уникальность активного слота. Поэтому одна и та же проверка работает и через карту, и через Swagger.
+**Division of responsibility.** The client knows the selected floor, displays the map and suggests the allowed group size. FastAPI makes the final decision on permissions, time and capacity. PostgreSQL keeps the result between restarts and guarantees that an active slot is unique. The same checks therefore apply whether a request comes from the map or from Swagger.
 
-### Что лежит в репозитории
+### What is in the repository
 
-| Файл | За какую часть отвечает | Что открыть на защите |
+| File | What it is responsible for | What to open during the defence |
 |---|---|---|
-| [app/main.py](app/main.py) | Создаёт приложение, задаёт жизненный цикл, подключает CORS, маршрутизаторы и статические файлы | `lifespan`, `include_router`, `app.mount` |
-| [app/db.py](app/db.py) | Открывает соединение через psycopg, настраивает строки-словари, запускает схему | `initialize` и зависимость `connection` |
-| [app/schema.sql](app/schema.sql) | Определяет таблицы, внешние ключи, индексы, начальные комнаты и обновления схемы | Индекс `one_active_booking` |
-| [app/auth.py](app/auth.py) | Проверяет почту, хеширует пароли, выпускает JWT, определяет пользователя и роль | `Credentials`, `current_user`, `coordinator` |
-| [app/catalog.py](app/catalog.py) | Отдаёт каталог и слоты, вычисляет вместимость, реализует управление комнатами | `details`, `timetable`, `check_upcoming` |
-| [app/bookings.py](app/bookings.py) | Создаёт бронь, возвращает личную историю и отменяет бронь владельца | `book`, `personal`, `cancel` |
-| [app/static/index.html](app/static/index.html) | Содержит шапку, секции плана и каталога, контейнеры для карточек и диалога | Блок `plans`, элемент `dialog` |
-| [app/static/app.js](app/static/app.js) | Вызывает API, строит карточки и планы, управляет формами и входом | `api`, `drawPlan`, `booking`, `render` |
-| [app/static/style.css](app/static/style.css) | Оформляет сайт, размещает зоны на плане, адаптирует интерфейс к узкому экрану | Классы зон, правила фокуса и уменьшенного движения |
-| [app/static/](app/static/) | Хранит PNG-логотип и фотографии комнат, доступные без внешнего хостинга | Один файл логотипа используется в шапке и форме |
-| [tests/test_api.py](tests/test_api.py) | Проверяет маршруты приложения с реальной PostgreSQL | Одновременные запросы в `test_booking_lifecycle` |
-| [Dockerfile](Dockerfile), [compose.yaml](compose.yaml) | Описывают образ Python, рабочие сервисы и отдельное тестовое окружение | Том `booking-data`, профиль `test` |
-| [requirements.txt](requirements.txt), [requirements-test.txt](requirements-test.txt) | Фиксируют версии основных и тестовых зависимостей | FastAPI, Uvicorn, psycopg, PyJWT, Argon2, pytest и HTTPX |
+| [app/main.py](app/main.py) | Creates the application, defines its lifecycle, connects CORS, the routers and static files | `lifespan`, `include_router`, `app.mount` |
+| [app/db.py](app/db.py) | Opens a psycopg connection, configures dictionary rows, runs the schema | `initialize` and the `connection` dependency |
+| [app/schema.sql](app/schema.sql) | Defines tables, foreign keys, indexes, initial rooms and schema updates | The `one_active_booking` index |
+| [app/auth.py](app/auth.py) | Validates the email, hashes passwords, issues JWTs, determines the user and role | `Credentials`, `current_user`, `coordinator` |
+| [app/catalog.py](app/catalog.py) | Returns the catalogue and slots, calculates capacity, implements room management | `details`, `timetable`, `check_upcoming` |
+| [app/bookings.py](app/bookings.py) | Creates a booking, returns the personal history and cancels the owner's booking | `book`, `personal`, `cancel` |
+| [app/static/index.html](app/static/index.html) | Contains the header, the plan and catalogue sections, and containers for the cards and dialog | The `plans` block, the `dialog` element |
+| [app/static/app.js](app/static/app.js) | Calls the API, builds cards and plans, controls forms and sign-in | `api`, `drawPlan`, `booking`, `render` |
+| [app/static/style.css](app/static/style.css) | Styles the site, positions areas on the plan, adapts the interface to narrow screens | Area classes, focus and reduced-motion rules |
+| [app/static/](app/static/) | Stores the PNG logo and room photos, available without external hosting | The same logo file is used in the header and the form |
+| [tests/test_api.py](tests/test_api.py) | Tests the application's routes against a real PostgreSQL | Simultaneous requests in `test_booking_lifecycle` |
+| [Dockerfile](Dockerfile), [compose.yaml](compose.yaml) | Describe the Python image, the working services and a separate test environment | The `booking-data` volume, the `test` profile |
+| [requirements.txt](requirements.txt), [requirements-test.txt](requirements-test.txt) | Pin the versions of the main and test dependencies | FastAPI, Uvicorn, psycopg, PyJWT, Argon2, pytest and HTTPX |
 
-`app/__init__.py` обозначает пакет Python. Команда `uvicorn app.main:app` импортирует из него модуль `main` и берёт объект `app`. Регистрация API-маршрутов идёт до подключения статики на корень, чтобы запрос к `/rooms` дошёл до обработчика каталога.
+`app/__init__.py` marks the Python package. The command `uvicorn app.main:app` imports the `main` module from it and takes the `app` object. API routes are registered before static files are mounted at the root, so that a request to `/rooms` reaches the catalogue handler.
 
-### Что происходит при старте
+### What happens at startup
 
-1. FastAPI входит в обработчик жизненного цикла `lifespan`. Он проверяет длину секрета JWT и открывает соединение с базой.
-2. `initialize()` запрашивает транзакционную блокировку `pg_advisory_xact_lock(314004)`. Если одновременно стартуют два экземпляра, они применяют схему по очереди.
-3. Сервер выполняет [schema.sql](app/schema.sql). Начальные таблицы и индексы создаются при необходимости. Имена выполненных обновлений сохраняются в `schema_updates`.
-4. После фиксации транзакции сервер готов обслуживать запросы. Во время работы зависимость `connection()` через `yield` передаёт соединение обработчику. Контекст psycopg фиксирует успешную транзакцию, при исключении откатывает её и закрывает соединение.
+1. FastAPI enters the `lifespan` handler. It checks the length of the JWT secret and opens a database connection.
+2. `initialize()` requests the transaction-level lock `pg_advisory_xact_lock(314004)`. If two instances start simultaneously, they apply the schema one after the other.
+3. The server executes [schema.sql](app/schema.sql). Initial tables and indexes are created if needed. The names of completed updates are stored in `schema_updates`.
+4. Once the transaction is committed, the server is ready to handle requests. At run time, the `connection()` dependency uses `yield` to pass a connection to the handler. The psycopg context commits a successful transaction, rolls it back on an exception, and closes the connection.
 
-Прямой SQL удобно разбирать на защите. В запросах видны внешние ключи, условия владения и границы блокировок. Значения передаются через параметры `%s` отдельно от текста SQL.
+Plain SQL is convenient to walk through during the defence. The queries show the foreign keys, ownership conditions and lock boundaries. Values are passed through `%s` parameters, separately from the SQL text.
 
 <a id="storage"></a>
 
-## 3. Данные и связи
+## 3. Data and relationships
 
 ```mermaid
 erDiagram
@@ -122,133 +126,133 @@ erDiagram
     }
 ```
 
-- **users.** Поле `username` хранит адрес почты SDU в нижнем регистре. Уникальное ограничение закрывает в том числе одновременную регистрацию одного адреса. У роли `coordinator` по умолчанию значение `false`.
-- **rooms.** Поле `kind` принимает `group` или `conference`, этаж — 1 или 2. `map_position` связывает физическую комнату с зоной схемы. Название можно изменить, связь останется. Комнаты, добавленные через CRUD, появляются в каталоге. Для новой зоны на плане требуется задать привязку и геометрию.
-- **bookings.** Внешние ключи указывают на пользователя и комнату. Дата и местное время начала хранятся отдельно. Конец слота определяется расписанием. Граница вместимости конкретного помещения проверяется в API, а база требует как минимум трёх участников.
-- **schema_updates.** Служебная таблица хранит имена уже применённых изменений. Обновление `four_rooms` расширило каталог и сняло прежний максимум в 20 участников. Обновление `floor_plans` закрепило за четырьмя комнатами позиции на карте.
+- **users.** The `username` column stores the SDU email address in lower case. The unique constraint also covers simultaneous registration of the same address. The `coordinator` role defaults to `false`.
+- **rooms.** The `kind` column accepts `group` or `conference`; the floor is 1 or 2. `map_position` links a physical room to an area on the plan. The name can change and the link will remain. Rooms added through CRUD appear in the catalogue. A new area on the plan requires a position and geometry to be defined.
+- **bookings.** Foreign keys point to the user and the room. The date and local start time are stored separately. The end of the slot is determined by the schedule. The capacity limits of a specific room are checked in the API, while the database requires at least three participants.
+- **schema_updates.** A service table that stores the names of updates already applied. The `four_rooms` update expanded the catalogue and removed the former maximum of 20 participants. The `floor_plans` update assigned map positions to the four rooms.
 
-**Жизненный цикл записей.** При отмене сервер устанавливает `bookings.cancelled = true`. При удалении помещения устанавливается `rooms.archived = true`. Архивная комната исчезает из каталога, а личная история продолжает находить её по внешнему ключу. История получает название через соединение с `rooms`, поэтому после переименования показывает актуальное название комнаты.
+**Record lifecycle.** On cancellation, the server sets `bookings.cancelled = true`. When a room is deleted, `rooms.archived = true` is set. An archived room disappears from the catalogue, but personal history can still find it by foreign key. History takes the name from a join with `rooms`, so after a rename it shows the room's current name.
 
-**Два прикладных индекса.** `personal_bookings` по `(user_id, day)` помогает отбирать историю пользователя. `one_active_booking` по `(room_id, day, starts_at)` определяет, какие сочетания могут существовать только один раз. Его условие разобрано в разделе о бронировании.
+**Two application indexes.** `personal_bookings` on `(user_id, day)` helps select a user's history. `one_active_booking` on `(room_id, day, starts_at)` defines which combinations may exist only once. Its condition is explained in the booking section.
 
 <a id="identity"></a>
 
-## 4. Регистрация, вход и авторизация
+## 4. Registration, sign-in and authorisation
 
-1. Форма отправляет поля `username` и `password`. Модель Pydantic проверяет структуру запроса, запрещает посторонние поля и принимает пароль длиной 8–128 символов. Передача поля `coordinator` при регистрации даёт 422.
-2. Сервер проверяет весь адрес регулярным выражением и приводит его к нижнему регистру. Подходит, например, `student.name@sdu.edu.kz`. Адреса с поддоменом, двойным `@` или суффиксом после `.kz` отклоняются. Проверяется формат. Отправка письма и подтверждение владения почтовым ящиком в текущую реализацию не входят.
-3. При регистрации Argon2id вычисляет хеш с солью. В таблицу попадает строка хеша. Успешная регистрация возвращает публичные поля аккаунта. Для получения токена нужен вход, и интерфейс делает его автоматически после регистрации.
-4. При входе сервер ищет нормализованный адрес и проверяет пароль через Argon2. Для незнакомого адреса выполняется проверка по вспомогательному хешу. Ошибочный пароль и неизвестный пользователь дают одинаковый ответ 401.
-5. При успехе сервер подписывает JWT алгоритмом HS256. В `sub` находится строковое представление ID пользователя, в `exp` — время истечения через один час. Клиент получает `access_token`, `token_type` и `expires_in`. Подпись защищает содержимое от изменения. Полезную нагрузку токена можно прочитать, поэтому пароль туда не помещается.
-6. Браузер сохраняет токен в `sessionStorage` и отправляет его в заголовке `Authorization: Bearer <токен>`. Обновление страницы сохраняет сессию вкладки. Выход удаляет локальную копию. Отдельного серверного списка отозванных токенов нет.
-7. Для защищённого запроса `current_user` проверяет подпись, алгоритм, срок, обязательные поля и наличие пользователя с допустимой почтой в базе. Зависимость `coordinator` дополнительно проверяет актуальную роль из БД. Изменение роли применяется при следующем запросе.
+1. The form sends the `username` and `password` fields. A Pydantic model validates the request structure, forbids extra fields and accepts passwords of 8–128 characters. Sending a `coordinator` field during registration results in 422.
+2. The server checks the whole address with a regular expression and converts it to lower case. For example, `student.name@sdu.edu.kz` is accepted. Addresses with a subdomain, a double `@` or a suffix after `.kz` are rejected. Only the format is checked: the current implementation does not send an email or confirm ownership of the mailbox.
+3. During registration, Argon2id computes a salted hash. The hash string is stored in the table. Successful registration returns the public account fields. Obtaining a token requires signing in, which the interface does automatically after registration.
+4. On sign-in, the server looks up the normalised address and verifies the password with Argon2. For an unknown address, it performs the check against a dummy hash. A wrong password and an unknown user produce the same 401 response.
+5. On success, the server signs a JWT with the HS256 algorithm. `sub` holds the user ID as a string and `exp` holds the expiry time, one hour later. The client receives `access_token`, `token_type` and `expires_in`. The signature protects the contents from modification. The token payload can be read, so the password is never placed in it.
+6. The browser stores the token in `sessionStorage` and sends it in the `Authorization: Bearer <token>` header. Refreshing the page keeps the tab's session. Signing out deletes the local copy. There is no separate server-side list of revoked tokens.
+7. For a protected request, `current_user` checks the signature, algorithm, expiry, required fields and the existence in the database of a user with a valid email address. The `coordinator` dependency additionally checks the current role in the database. A role change takes effect on the next request.
 
-**Удобное различие для защиты.** Вход отвечает на вопрос «кто отправил запрос?». Проверка роли отвечает на вопрос «может ли он редактировать каталог?». Условие владельца в запросе отмены отвечает на третий вопрос — «принадлежит ли именно эта запись этому человеку?».
+**A useful distinction for the defence.** Sign-in answers the question "who sent the request?". The role check answers "may they edit the catalogue?". The ownership condition in the cancellation query answers a third question: "does this particular record belong to this person?".
 
 <a id="workflow"></a>
 
-## 5. От выбора времени до записи в PostgreSQL
+## 5. From choosing a time to a PostgreSQL record
 
-### Расписание
+### Schedule
 
-| День по времени Алматы | Часы библиотеки | Количество слотов | Последний слот |
+| Day in Almaty time | Library hours | Number of slots | Last slot |
 |---|---|---:|---|
-| Понедельник — пятница | 08:30–20:30 | 12 | 19:30–20:30 |
-| Суббота | 08:30–17:30 | 9 | 16:30–17:30 |
-| Воскресенье | 09:00–13:30 | 5 | 13:00–13:30 |
+| Monday to Friday | 08:30–20:30 | 12 | 19:30–20:30 |
+| Saturday | 08:30–17:30 | 9 | 16:30–17:30 |
+| Sunday | 09:00–13:30 | 5 | 13:00–13:30 |
 
-Функция `timetable(day)` вычисляет интервалы на выбранную дату. Это позволяет открыть расписание будущего дня без предварительного создания записей в БД. Для каждого начала сервер проверяет местное время в `Asia/Almaty` и ищет действующую бронь. Интерфейс предлагает только интервалы с `available: true`. Список отражает состояние в момент чтения, другой человек может занять место до подтверждения.
+The `timetable(day)` function calculates the intervals for the selected date. This makes it possible to open the schedule of a future day without creating database records in advance. For each start time, the server checks the local time in `Asia/Almaty` and looks for an active booking. The interface offers only intervals with `available: true`. The list reflects the state at the moment of reading; someone else may take the slot before confirmation.
 
-### Пример одной брони
+### Example of a single booking
 
-Студент выбирает Г2 для четырёх участников на будущий будний день. Карта передаёт в форму объект комнаты из каталога. Далее происходят два отдельных действия.
+A student chooses G2 for four participants on a future weekday. The map passes the room object from the catalogue to the form. Two separate actions follow.
 
 ```mermaid
 sequenceDiagram
-    actor Reader as Читатель
-    participant UI as Браузер
+    actor Reader as Reader
+    participant UI as Browser
     participant API as FastAPI
     participant DB as PostgreSQL
-    Reader->>UI: Выбирает Г2 и дату
+    Reader->>UI: Chooses G2 and a date
     UI->>API: GET /rooms/{room_id}/slots?day=...
-    API->>DB: Прочитать активные брони комнаты на дату
-    API-->>UI: Интервалы с available
-    Reader->>UI: Подтверждает время и 4 участников
+    API->>DB: Read the room's active bookings for the date
+    API-->>UI: Intervals with available
+    Reader->>UI: Confirms the time and 4 participants
     UI->>API: POST /bookings + Bearer JWT
-    API->>DB: Проверить пользователя и заблокировать комнату
-    API->>API: Проверить вместимость, дату и время
+    API->>DB: Check the user and lock the room
+    API->>API: Check capacity, date and time
     API->>DB: INSERT INTO bookings
-    alt Слот свободен
-        API-->>UI: 201 и запись брони
+    alt The slot is free
+        API-->>UI: 201 and the booking record
         UI->>API: GET /bookings/me
-    else В это время уже есть бронь
-        API-->>UI: 409 и сообщение о конфликте
+    else The time is already booked
+        API-->>UI: 409 and a conflict message
     end
 ```
 
-Клиент передаёт `room_id`, `day`, `starts_at` и `participants`. Сервер сам подставляет `user_id` из проверенного токена. Даже при прямом вызове API пользователь не может создать запись от чужого имени. Сервер повторно сравнивает время с фиксированным расписанием и текущим временем.
+The client sends `room_id`, `day`, `starts_at` and `participants`. The server itself takes `user_id` from the verified token. Even by calling the API directly, a user cannot create a record on someone else's behalf. The server checks the time again against the fixed schedule and the current time.
 
-### Почему два запроса не создадут две брони
+### Why two requests cannot create two bookings
 
 ```sql
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_booking
     ON bookings (room_id, day, starts_at) WHERE NOT cancelled;
 ```
 
-Допустим, два студента одновременно увидели один свободный интервал. Каждый запрос берёт блокировку строки комнаты через `SELECT ... FOR UPDATE`. Один из них продолжает первым и вставляет запись. Второй после освобождения блокировки пробует вставить такую же активную комбинацию. PostgreSQL поднимает `UniqueViolation`, обработчик превращает исключение в HTTP 409. Блокировка комнаты также согласует создание брони с архивированием и сменой типа или этажа. Она действует на комнату целиком, в том числе при выборе разных слотов одной комнаты.
+Suppose two students see the same free interval at the same time. Each request takes a lock on the room row with `SELECT ... FOR UPDATE`. One of them proceeds first and inserts a record. Once the lock is released, the second tries to insert the same active combination. PostgreSQL raises `UniqueViolation`, and the handler turns the exception into HTTP 409. The room lock also coordinates booking creation with archiving and with changes of type or floor. It applies to the whole room, even when different slots of the same room are chosen.
 
-Условие `WHERE NOT cancelled` принципиально. После отмены исходная запись существует для истории, но выходит из уникального индекса. Следующая бронь на это же время получает новый ID. Разные даты или комнаты имеют разные ключи и могут быть заняты независимо.
+The `WHERE NOT cancelled` condition is essential. After cancellation, the original record still exists for the history but leaves the unique index. The next booking for the same time receives a new ID. Different dates or rooms have different keys and can be occupied independently.
 
-### Отмена и изменение каталога
+### Cancellation and catalogue changes
 
-Отмена использует одно выражение `UPDATE ... WHERE id=%s AND user_id=%s RETURNING *`. Если запись принадлежит другому пользователю или отсутствует, возвращается 404. Повторная отмена своей записи оставляет флаг установленным. Метод не проверяет время начала, поэтому в текущей версии владелец также может пометить прошлую бронь отменённой.
+Cancellation uses a single statement, `UPDATE ... WHERE id=%s AND user_id=%s RETURNING *`. If the record belongs to another user or does not exist, 404 is returned. Cancelling one's own record again leaves the flag set. The method does not check the start time, so in the current version an owner can also mark a past booking as cancelled.
 
-При архивации комнаты или смене её типа либо этажа `check_upcoming` ищет неотменённые брони, у которых ещё не закончилось время использования. Проверка учитывает короткий воскресный интервал. Конфликт даёт 409. Переименование допустимо при существующей брони.
+When a room is archived or its type or floor changes, `check_upcoming` looks for non-cancelled bookings whose period of use has not yet ended. The check takes the short Sunday interval into account. A conflict results in 409. Renaming is allowed while a booking exists.
 
 <a id="frontend"></a>
 
-## 6. Как устроен фронтенд
+## 6. How the front end works
 
-В шапке сайта можно выбрать русский, казахский или английский язык. Выбор хранится в браузере в `localStorage` под ключом `sdu-language`. Подписи, сообщения и стандартные названия комнат собраны в [i18n.js](app/static/i18n.js). Названия, введённые координатором, сохраняются в исходном виде.
+Russian, Kazakh or English can be selected in the site header. The choice is stored in the browser's `localStorage` under the `sdu-language` key. Labels, messages and standard room names are collected in [i18n.js](app/static/i18n.js). Names entered by a coordinator are kept as written.
 
-Сайт написан на HTML, CSS и JavaScript. Его можно запустить вместе с FastAPI без сборки Node.js. Имена функций ниже совпадают с именами в [app.js](app/static/app.js).
+The site is written in HTML, CSS and JavaScript. It runs together with FastAPI without a Node.js build. The function names below match those in [app.js](app/static/app.js).
 
-| Часть | Какие данные использует | Как увидеть результат |
+| Part | Data it uses | How to see the result |
 |---|---|---|
-| `api()` | Путь, HTTP-метод, тело и токен текущей вкладки | В DevTools → Network видны JSON-запросы. При ошибке интерфейс выводит сообщение |
-| `render()` | Активная страница, пользователь, фильтр этажа, ответ каталога или личной истории | После смены фильтра карточки перерисовываются. Счётчик `revision` отсекает запоздалый ответ предыдущего запроса |
-| `drawPlan()` | Выбранный этаж, `map_position` и объекты комнат из API | Г1, Г2, К1 и К2 открывают соответствующие комнаты. У каждой зоны есть текстовое название и дублирующая кнопка рядом |
-| `booking()` | Выбранная комната, дата, число участников, доступные интервалы | После смены даты загружается расписание этой комнаты. Если свободного времени нет, форма сообщает об этом |
-| `auth()` | Почта, пароль, выбранный режим и действие после входа | При входе с карты запоминается, какую форму бронирования открыть после авторизации |
-| `manage()` | Название, тип и этаж | Координатор видит создание, редактирование и удаление. Сервер отдельно проверяет роль для каждого действия |
-| `bookingCard()` | Строка из `/bookings/me` и признак отмены | Показаны дата, время, комната, размер группы и статус. Для отмены требуется подтверждение |
+| `api()` | Path, HTTP method, body and the current tab's token | JSON requests are visible in DevTools → Network. On an error, the interface shows a message |
+| `render()` | Active page, user, floor filter, catalogue or personal history response | Cards are redrawn when the filter changes. The `revision` counter discards a late response to a previous request |
+| `drawPlan()` | Selected floor, `map_position` and room objects from the API | G1, G2, C1 and C2 open the corresponding rooms. Each area has a text name and a duplicate button next to the plan |
+| `booking()` | Selected room, date, number of participants, available intervals | Changing the date loads this room's schedule. If no time is available, the form says so |
+| `auth()` | Email, password, selected mode and the action after sign-in | When signing in from the map, the form remembers which booking form to open after authorisation |
+| `manage()` | Name, type and floor | The coordinator sees creation, editing and deletion. The server checks the role separately for each action |
+| `bookingCard()` | A row from `/bookings/me` and the cancellation flag | Shows the date, time, room, group size and status. Cancellation requires confirmation |
 
-**Привязка карты.** Г1 соответствует `small1`, Г2 — `small2`, К1 — `hall1`, К2 — `hall2`. Позиции в CSS задают геометрию, а поле из PostgreSQL определяет объект комнаты и её ID. Клик на схеме и кнопка в карточке вызывают одну функцию `booking(room)`. Переключатель этажа на плане и фильтр каталога работают независимо.
+**Map positions.** G1 corresponds to `small1`, G2 to `small2`, C1 to `hall1` and C2 to `hall2`. CSS positions define the geometry, while the PostgreSQL field determines the room object and its ID. Clicking the plan and pressing the button on a card call the same function, `booking(room)`. The floor switch on the plan and the catalogue filter work independently.
 
-**Состояния интерфейса.** При загрузке выводится статус, при пустой истории — пояснение, при конфликте API — сообщение об ошибке. У форм есть подписи, у диалога — заголовок для экранного диктора, у интерактивных зон — клавиатурный фокус. Сообщения отмечены `role="status"`. Анимация учитывает настройку `prefers-reduced-motion`. Эти свойства удобно показать клавишами Tab и Enter.
+**Interface states.** A status is shown while loading, an explanation when the history is empty, and an error message on an API conflict. Forms have labels, the dialog has a heading for screen readers, and interactive areas have keyboard focus. Messages are marked with `role="status"`. Animation respects the `prefers-reduced-motion` setting. These features are easy to demonstrate with the Tab and Enter keys.
 
 <a id="api"></a>
 
-## 7. Справочник HTTP API
+## 7. HTTP API reference
 
-Все пути указаны относительно корня сайта. Запросы с телом используют JSON. Для операций читателя и координатора требуется заголовок `Authorization: Bearer <access_token>`. В Swagger UI нажмите **Authorize** и вставьте сам токен.
+All paths are relative to the site root. Requests with a body use JSON. Reader and coordinator operations require the `Authorization: Bearer <access_token>` header. In Swagger UI, click **Authorize** and paste the token itself.
 
-| Метод и путь | Доступ | Данные запроса | Успешный ответ |
+| Method and path | Access | Request data | Successful response |
 |---|---|---|---|
-| `POST /auth/register` | Гость | `username`, `password` | 201, ID, адрес и роль |
-| `POST /auth/login` | Гость | Те же поля | 200, JWT и срок действия |
-| `GET /auth/me` | Читатель | Токен | 200, текущий пользователь |
-| `GET /rooms` | Все | — | 200, массив комнат каталога с вместимостью |
-| `GET /rooms/{room_id}` | Все | ID в пути | 200, сведения о комнате |
-| `GET /rooms/{room_id}/slots` | Все | Обязательный параметр `day=YYYY-MM-DD` | 200, массив интервалов |
-| `POST /rooms` | Координатор | `name`, `kind`, `floor` | 201, созданная комната |
-| `PUT /rooms/{room_id}` | Координатор | Новые значения полей комнаты | 200, обновлённая комната |
-| `DELETE /rooms/{room_id}` | Координатор | ID в пути | 204, пустое тело |
-| `POST /bookings` | Читатель | Комната, дата, время и число участников | 201, подтверждённая бронь |
-| `GET /bookings/me` | Читатель | Токен | 200, своя история с названиями комнат |
-| `POST /bookings/{booking_id}/cancel` | Владелец | ID в пути, токен | 200, своя запись с `cancelled: true` |
+| `POST /auth/register` | Guest | `username`, `password` | 201, ID, address and role |
+| `POST /auth/login` | Guest | The same fields | 200, JWT and its lifetime |
+| `GET /auth/me` | Reader | Token | 200, current user |
+| `GET /rooms` | Everyone | — | 200, array of catalogue rooms with capacity |
+| `GET /rooms/{room_id}` | Everyone | ID in the path | 200, room details |
+| `GET /rooms/{room_id}/slots` | Everyone | Required parameter `day=YYYY-MM-DD` | 200, array of intervals |
+| `POST /rooms` | Coordinator | `name`, `kind`, `floor` | 201, created room |
+| `PUT /rooms/{room_id}` | Coordinator | New values of the room fields | 200, updated room |
+| `DELETE /rooms/{room_id}` | Coordinator | ID in the path | 204, empty body |
+| `POST /bookings` | Reader | Room, date, time and number of participants | 201, confirmed booking |
+| `GET /bookings/me` | Reader | Token | 200, own history with room names |
+| `POST /bookings/{booking_id}/cancel` | Owner | ID in the path, token | 200, own record with `cancelled: true` |
 
-В примере ниже замените дату на будущий будний день по Алматы, ID возьмите из `GET /rooms`, время — из ответа `/slots`. Для конференц-зала первого этажа тело запроса `POST /bookings` выглядит так:
+In the example below, replace the date with a future weekday in Almaty, and take the ID from `GET /rooms` and the time from the `/slots` response. For the first-floor conference hall, the body of `POST /bookings` looks like this:
 
 ```json
 {
@@ -259,21 +263,31 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_active_booking
 }
 ```
 
-| Код | Когда возникает | Как показать |
+| Code | When it occurs | How to demonstrate it |
 |---|---|---|
-| 401 | Требуется действительный токен или пароль неверен | Открыть личную историю без авторизации |
-| 403 | Пользователь вошёл, но ему не хватает прав координатора | В Swagger отправить создание комнаты от имени читателя |
-| 404 | Комната отсутствует, скрыта или бронь недоступна этому владельцу | Запросить отмену чужой брони |
-| 409 | Конфликт с сохранённым состоянием | Повторить запрос на уже занятый слот |
-| 422 | Некорректные поля или нарушено бизнес-правило | Указать двух участников для групповой комнаты или время вне расписания |
+| 401 | A valid token is required or the password is wrong | Open the personal history without authorisation |
+| 403 | The user is signed in but lacks coordinator rights | Send a room creation request in Swagger as a reader |
+| 404 | The room does not exist or is hidden, or the booking is not available to this owner | Request cancellation of someone else's booking |
+| 409 | Conflict with the stored state | Repeat a request for a slot that is already taken |
+| 422 | Invalid fields or a violated business rule | Specify two participants for a group room or a time outside the schedule |
 
 <a id="run"></a>
 
-## 8. Запуск и конфигурация
+## 8. Running and configuration
 
-### Новый компьютер с Docker Compose
+### Quick start on a Mac without Docker
 
-Требуются Docker с Compose и Python 3 для однократной генерации секретов. Выполняйте команды в корне проекта. Если файл `.env` уже есть, используйте имеющиеся значения. Режим открытия `x` защищает файл от перезаписи.
+Python 3.11 or newer and PostgreSQL must be installed (for example, with Homebrew). From the project root, run:
+
+```sh
+./start.sh
+```
+
+On the first run, the script installs the dependencies into `.venv` and creates a local database and a JWT secret in `.local`. Then open the [home page](http://127.0.0.1:8000/). Press Ctrl+C to stop; the data is kept.
+
+### A new computer with Docker Compose
+
+You need Docker with Compose, and Python 3 to generate the secrets once. Run the commands from the project root. If an `.env` file already exists, use its values. The `x` open mode protects the file from being overwritten.
 
 ```sh
 python3 -c 'import secrets; open(".env", "x").write("JWT_SECRET=" + secrets.token_hex(32) + "\nPOSTGRES_PASSWORD=" + secrets.token_hex(24) + "\n")'
@@ -281,21 +295,21 @@ docker compose up --build -d
 docker compose ps
 ```
 
-Контейнер `db` запускает PostgreSQL 17 и создаёт рабочую БД `booking`. Проверка `pg_isready` определяет готовность сервиса, после чего стартует `api`. Внутри контейнера Uvicorn слушает порт 8000. Compose публикует его на локальном адресе компьютера. Откройте [главную страницу](http://127.0.0.1:8000/) или [схему OpenAPI в JSON](http://127.0.0.1:8000/openapi.json).
+The `db` container runs PostgreSQL 17 and creates the working database `booking`. The `pg_isready` check determines when the service is ready, after which `api` starts. Inside the container, Uvicorn listens on port 8000. Compose publishes it on the computer's local address. Open the [home page](http://127.0.0.1:8000/) or the [OpenAPI schema in JSON](http://127.0.0.1:8000/openapi.json).
 
-Рабочие данные находятся в именованном томе `booking-data`. Обычная остановка через `docker compose down` сохраняет том. Для демонстрации перезапуска используйте `docker compose restart api`. Проверить последние сообщения можно командой `docker compose logs --tail=50 api db`.
+Working data is kept in the named volume `booking-data`. A normal stop with `docker compose down` preserves the volume. To demonstrate a restart, use `docker compose restart api`. To check the latest messages, run `docker compose logs --tail=50 api db`.
 
-| Переменная | Где нужна | Назначение |
+| Variable | Where it is needed | Purpose |
 |---|---|---|
-| `JWT_SECRET` | Рабочий API | Секрет подписи минимум 32 байта. При замене секрета ранее выданные JWT перестают проходить проверку |
-| `POSTGRES_PASSWORD` | Compose | Пароль роли PostgreSQL. Compose формирует из него строку подключения. Генератор выше создаёт пароль без символов, требующих URL-кодирования |
-| `DATABASE_URL` | API | Строка подключения psycopg к рабочей БД. В Compose адрес сервера внутри сети — `db` |
-| `TEST_DATABASE_URL` | pytest | Отдельная БД, имя которой заканчивается на `_test`. В тестовом профиле адрес сервера — `test-db` |
-| `CORS_ORIGINS` | API, необязательно | Список origin через запятую без пробелов. По умолчанию разрешён `http://localhost:5173`. Основной фронтенд работает на одном origin с API |
+| `JWT_SECRET` | Working API | Signing secret of at least 32 bytes. When the secret is replaced, previously issued JWTs no longer pass verification |
+| `POSTGRES_PASSWORD` | Compose | Password of the PostgreSQL role. Compose builds the connection string from it. The generator above creates a password without characters that need URL encoding |
+| `DATABASE_URL` | API | psycopg connection string for the working database. In Compose, the server address inside the network is `db` |
+| `TEST_DATABASE_URL` | pytest | A separate database whose name ends in `_test`. In the test profile, the server address is `test-db` |
+| `CORS_ORIGINS` | API, optional | Comma-separated list of origins without spaces. `http://localhost:5173` is allowed by default. The main front end shares an origin with the API |
 
-### Повторный запуск на компьютере проекта
+### Restarting on the project computer
 
-На подготовленном компьютере есть Python-окружение `.venv`, файл `.env` и локальный кластер PostgreSQL в `.local/postgres`. Эти каталоги относятся к конкретной машине. Если сайт уже отвечает, второй экземпляр сервера запускать не нужно. После выключения компьютера выполните:
+The prepared computer has a Python environment in `.venv`, an `.env` file and a local PostgreSQL cluster in `.local/postgres`. These are specific to that machine. If the site already responds, there is no need to start a second server. After the computer has been shut down, run:
 
 ```sh
 pg_ctl -D .local/postgres status || pg_ctl -D .local/postgres -l "$PWD/.local/postgres.log" -o "-k '$PWD/.local/socket' -h '' -p 54765" start
@@ -305,7 +319,7 @@ set +a
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Для самостоятельной установки без Docker используйте Python 3.14 и PostgreSQL 17. Создайте доступные своей роли базы `booking` и `booking_test`. Задайте строки подключения и секрет в окружении. Локальный Uvicorn читает переменные процесса, поэтому после изменения `.env` загрузите файл в терминале перед запуском.
+For a manual installation without Docker, use Python 3.14 and PostgreSQL 17. Create the `booking` and `booking_test` databases, accessible to your role. Set the connection strings and the secret in the environment. Local Uvicorn reads the process variables, so after changing `.env`, load the file in the terminal before starting.
 
 ```sh
 python3 -m venv .venv
@@ -314,100 +328,100 @@ python3 -m venv .venv
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-### Как подготовить координатора
+### How to set up a coordinator
 
-Зарегистрируйте отдельный демонстрационный аккаунт через сайт. В следующей команде укажите адрес именно этого аккаунта в нижнем регистре. Для запуска через Compose:
+Register a separate demo account through the site. In the following command, specify the address of that account in lower case. When running with Compose:
 
 ```sh
 docker compose exec db psql -U booking -d booking -c "UPDATE users SET coordinator=true WHERE username='reader@sdu.edu.kz';"
 ```
 
-На подготовленном компьютере с загруженным окружением вместо `docker compose exec db psql -U booking -d booking` используйте `psql "$DATABASE_URL"`. Результат `UPDATE 1` означает, что роль назначена одному пользователю. Обновите страницу, чтобы клиент заново получил профиль и показал элементы управления.
+On the prepared computer with the environment loaded, use `psql "$DATABASE_URL"` instead of `docker compose exec db psql -U booking -d booking`. The result `UPDATE 1` means that the role was assigned to one user. Refresh the page so that the client fetches the profile again and shows the management controls.
 
-### Если демонстрация остановилась
+### If the demo stops working
 
-| Наблюдение | Что проверить |
+| Symptom | What to check |
 |---|---|
-| Сервер сообщает, что порт 8000 занят | Откройте главную страницу. Возможно, уже работает локальный Uvicorn. Docker и локальному процессу нужен свободный порт |
-| API не стартует из-за секрета или БД | Проверьте наличие переменных в текущем процессе и готовность PostgreSQL. В Compose посмотрите состояние `db` и журнал `api` |
-| На выбранную дату нет свободного времени | Проверьте дату и часы библиотеки по Алматы. Для защиты выберите следующий будний день |
-| Swagger возвращает 401 | Выполните вход, скопируйте новый `access_token` и примените его в **Authorize**. Регистрация сама по себе в Swagger токен не выдаёт |
-| Повторная регистрация возвращает 409 | Войдите в ранее созданный аккаунт или для демонстрации регистрации используйте другой тестовый адрес SDU |
-| Тесты остановились на проверке имени БД | Проверьте, что `TEST_DATABASE_URL` действительно указывает на отдельную тестовую БД с суффиксом `_test` |
+| The server reports that port 8000 is in use | Open the home page. Local Uvicorn may already be running. Docker and the local process need a free port |
+| The API does not start because of the secret or the database | Check that the variables are set in the current process and that PostgreSQL is ready. In Compose, look at the state of `db` and the `api` log |
+| No time is available on the selected date | Check the date and the library hours in Almaty time. For the defence, choose the next weekday |
+| Swagger returns 401 | Sign in, copy the new `access_token` and apply it in **Authorize**. Registration in Swagger does not itself issue a token |
+| Repeated registration returns 409 | Sign in to the existing account, or use another test SDU address to demonstrate registration |
+| Tests stop at the database name check | Check that `TEST_DATABASE_URL` really points to a separate test database with the `_test` suffix |
 
 <a id="tests"></a>
 
-## 9. Что именно проверяют 17 тестовых случаев
+## 9. What the 17 test cases check
 
 ```sh
-# Docker Compose с настроенным .env
+# Docker Compose with a configured .env
 docker compose --profile test run --build --rm tests
 
-# Или локальное окружение после загрузки TEST_DATABASE_URL
+# Or the local environment after loading TEST_DATABASE_URL
 .venv/bin/python -m pytest -q
 ```
 
-Фикстура `client` сначала соединяется с тестовой БД и проверяет её фактическое имя. Затем временно подставляет эту БД в `DATABASE_URL`, генерирует отдельный JWT-секрет и запускает приложение через `TestClient`. Тест проходит через FastAPI и реальный SQL, включая блокировки и частичные индексы. Compose выделяет тестовой PostgreSQL отдельный контейнер с данными в `tmpfs`.
+The `client` fixture first connects to the test database and checks its actual name. It then temporarily substitutes this database into `DATABASE_URL`, generates a separate JWT secret and starts the application through `TestClient`. The test goes through FastAPI and real SQL, including locks and partial indexes. Compose gives the test PostgreSQL a separate container with its data in `tmpfs`.
 
-| Группа | Случаев | Что наблюдаем |
+| Group | Cases | What is checked |
 |---|---:|---|
-| `test_auth` | 1 | Требование токена, неверный JWT, запрет передачи роли, дубль адреса, ошибочный пароль |
-| `test_booking_lifecycle` | 2 | Работа с групповой комнатой и конференц-залом. Запрет редактирования читателем, неверные параметры, гонка за слот, отмена владельцем и повторная бронь |
-| `test_hours` | 3 | Для буднего дня, субботы и воскресенья проверяются число интервалов и время закрытия |
-| `test_restart_preserves_account_and_room` | 1 | Повторный запуск жизненного цикла приложения с той же БД и секретом сохраняет доступ к аккаунту и комнате |
-| `test_frontend_and_floors` | 1 | Отдаются HTML и JS, есть комнаты обоих этажей. Для большого зала 19 человек отклоняются, 25 принимаются |
-| `test_restricted_email_domain` | 8 | Восемь некорректных адресов последовательно проверяются на регистрации и входе |
-| `test_email_case` | 1 | Адрес с заглавными буквами домена нормализуется и подходит для входа |
-| **Всего** | **17** | Параметризованные варианты pytest считает отдельно |
+| `test_auth` | 1 | Token requirement, invalid JWT, ban on sending a role, duplicate address, wrong password |
+| `test_booking_lifecycle` | 2 | A group room and a conference hall. Ban on editing by a reader, invalid parameters, a race for a slot, cancellation by the owner and rebooking |
+| `test_hours` | 3 | The number of intervals and closing time for a weekday, Saturday and Sunday |
+| `test_restart_preserves_account_and_room` | 1 | Running the application lifecycle again with the same database and secret preserves access to the account and room |
+| `test_frontend_and_floors` | 1 | HTML and JS are served, and rooms exist on both floors. For the large hall, 19 people are rejected and 25 accepted |
+| `test_restricted_email_domain` | 8 | Eight invalid addresses are checked in turn on registration and sign-in |
+| `test_email_case` | 1 | An address with capital letters in the domain is normalised and works for sign-in |
+| **Total** | **17** | pytest counts parameterised variants separately |
 
-**Как показать конкуренцию за 30 секунд.** Откройте `test_booking_lifecycle` и найдите `Barrier(2)`. Два потока дожидаются друг друга и отправляют запросы от разных пользователей. Проверка сравнивает отсортированные коды с `[201, 409]`, поэтому тесту не важно, какой поток победил. Следом тест проверяет принадлежность брони, освобождение слота и новую успешную бронь.
+**How to show the race in 30 seconds.** Open `test_booking_lifecycle` and find `Barrier(2)`. Two threads wait for each other and send requests from different users. The check compares the sorted codes with `[201, 409]`, so the test does not care which thread won. It then checks who owns the booking, that the slot is released, and that a new booking succeeds.
 
-**Граница покрытия.** `TestClient` не исполняет браузерный JavaScript. Переключение этажей, форму входа, клавиатурную навигацию и выбор даты покажите непосредственно на сайте. Проверка перезапуска в pytest повторно открывает приложение с той же БД. Сохранность тома при перезапуске контейнера можно отдельно продемонстрировать командой из раздела запуска.
+**Limits of coverage.** `TestClient` does not execute browser JavaScript. Show floor switching, the sign-in form, keyboard navigation and date selection directly on the site. The restart check in pytest reopens the application with the same database. Persistence of the volume across a container restart can be demonstrated separately with the command from the running section.
 
 <a id="defense"></a>
 
-## 10. Защита проекта за 15 минут
+## 10. Defending the project in 15 minutes
 
-До выступления откройте сайт, Swagger, [тесты](tests/test_api.py) и [SQL-схему](app/schema.sql). Подготовьте демонстрационный аккаунт читателя и отдельный аккаунт координатора. Для независимых входов используйте обычное и приватное окна. Выберите завтрашний или ближайший будущий будний день. Запишите ID комнаты, выбранное время и ID созданной брони во время показа. Объясняйте архитектуру на примере этой одной записи.
+Before the talk, open the site, Swagger, the [tests](tests/test_api.py) and the [SQL schema](app/schema.sql). Prepare a demo reader account and a separate coordinator account. Use a normal and a private window for independent sign-ins. Choose tomorrow or the nearest future weekday. During the demo, write down the room ID, the chosen time and the ID of the created booking. Use this one record to explain the architecture.
 
-| Время | Действие на экране | Что сказать своими словами |
+| Time | Action on screen | What to say in your own words |
 |---|---|---|
-| 00:00–01:00 | Открыть план первого этажа и переключиться на второй | «Мы решаем задачу распределения четырёх помещений. У каждого помещения есть расписание и допустимый размер группы». Назвать два типа комнат |
-| 01:00–03:00 | Выбрать Г1 на плане, показать форму, войти как читатель, выбрать будущий слот и 4 участников | Показать, что после входа сохранилась выбранная комната. Подтвердить бронь и открыть личную историю |
-| 03:00–05:00 | Показать диаграмму архитектуры и запросы в Network или Swagger | Провести слушателя от клика до `POST /bookings`. Объяснить, откуда берутся ID комнаты, дата, число участников и ID пользователя |
-| 05:00–07:00 | Открыть ER-диаграмму и `one_active_booking` в SQL | Раскрыть две связи «один ко многим». Объяснить, почему уникальность включает дату и почему индекс учитывает только активные записи |
-| 07:00–09:00 | Открыть `current_user` и `cancel`. В Swagger с токеном второго аккаунта попробовать отменить демонстрационную бронь | Объяснить проверку почты, хеш пароля, подпись JWT, срок токена и условие владельца. Показать 404 |
-| 09:00–11:00 | От имени владельца отменить бронь и показать свободный интервал. В окне координатора создать, переименовать и архивировать отдельную демонстрационную комнату | Сопоставить кнопки с HTTP-методами. Объяснить, почему удаление комнаты сохраняет историю и когда API возвращает 409 |
-| 11:00–13:00 | Запустить pytest, показать `Barrier(2)` и проверку двух ответов | Назвать тестовую БД и объяснить, почему здесь важно проверить настоящий PostgreSQL. Показать результат прогона |
-| 13:00–14:00 | Снова открыть созданную историю после обновления страницы, показать именованный том в Compose | Различить хранение JWT во вкладке и хранение предметных данных в PostgreSQL. Кратко назвать команду запуска проекта |
-| 14:00–15:00 | Показать по одному фрагменту реализации от участников либо ответить на вопрос комиссии | Каждый называет фактически выполненную часть, одно своё решение и способ проверки |
+| 00:00–01:00 | Open the first-floor plan and switch to the second | "We are solving the problem of allocating four rooms. Each room has a schedule and an allowed group size." Name the two room types |
+| 01:00–03:00 | Choose G1 on the plan, show the form, sign in as a reader, choose a future slot and 4 participants | Show that the selected room is kept after sign-in. Confirm the booking and open the personal history |
+| 03:00–05:00 | Show the architecture diagram and the requests in Network or Swagger | Lead the audience from the click to `POST /bookings`. Explain where the room ID, date, number of participants and user ID come from |
+| 05:00–07:00 | Open the ER diagram and `one_active_booking` in SQL | Explain the two one-to-many relationships. Explain why uniqueness includes the date and why the index covers only active records |
+| 07:00–09:00 | Open `current_user` and `cancel`. In Swagger, with the second account's token, try to cancel the demo booking | Explain the email check, password hash, JWT signature, token lifetime and ownership condition. Show the 404 |
+| 09:00–11:00 | As the owner, cancel the booking and show the free interval. In the coordinator's window, create, rename and archive a separate demo room | Match the buttons to HTTP methods. Explain why deleting a room preserves history and when the API returns 409 |
+| 11:00–13:00 | Run pytest, show `Barrier(2)` and the check of the two responses | Name the test database and explain why it matters to test against a real PostgreSQL here. Show the test results |
+| 13:00–14:00 | Open the created history again after refreshing the page, show the named volume in Compose | Distinguish between storing the JWT in the tab and storing domain data in PostgreSQL. Briefly name the command that starts the project |
+| 14:00–15:00 | Show one implementation fragment from each team member, or answer an examiner's question | Each person names the part they actually did, one decision of their own and how it was checked |
 
-Продолжительность плана — **15 минут**. Если живой показ занимает больше времени, сохраните демонстрацию брони и защиты от дубля, а таблицу всех маршрутов оставьте для вопросов. Для индивидуальной части заранее впишите в свои заметки реальные имена и вклад. Репозиторий сам по себе не устанавливает, кто из участников выполнил каждую работу.
+The plan takes **15 minutes**. If the live demo runs longer, keep the booking and the protection against duplicates, and leave the table of all routes for questions. For the individual part, write the real names and contributions into your notes in advance. The repository itself does not establish who did which work.
 
-### Вопросы, которые стоит прорепетировать
+### Questions worth rehearsing
 
-| Вопрос | Короткий ответ с опорой на проект |
+| Question | Short answer based on the project |
 |---|---|
-| Почему мало скрыть занятую кнопку? | Пользователь видит снимок доступности. Между чтением и подтверждением приходит другой запрос. Окончательное решение принимает уникальный индекс при записи |
-| Что будет, если отправить тот же запрос два раза? | Первая успешная вставка вернёт 201. Пока бронь активна, повторная вставка на ту же комнату, дату и время даст 409 |
-| Зачем одновременно индекс и блокировка? | Индекс гарантирует уникальность. Блокировка строки комнаты также согласует бронирование с её архивированием и изменениями, влияющими на вместимость |
-| Почему отмена не удаляет запись? | Пользователь сохраняет историю. Флаг отмены выводит запись из частичного индекса и освобождает время |
-| Может ли читатель сделать себя координатором через запрос? | Публичная модель отклоняет постороннее поле роли, а операции с каталогом проверяют роль в базе на сервере |
-| Доказывает ли окончание почты принадлежность студенту? | Оно ограничивает допустимый формат логина. Для подтверждения владения ящиком понадобилось бы подтверждение письмом или университетский SSO |
-| Где определяется вместимость и почему К2 принимает 25 человек? | Функция `details` использует тип и этаж. Для конференц-зала второго этажа установлен минимум 20 и отсутствует предметный максимум |
-| Что произойдёт после переименования комнаты на плане? | Геометрическая зона связана через `map_position`; текст берётся из текущего ответа API. Открывается прежняя физическая комната |
-| Что хранит браузер, если пользователь перезагрузит страницу? | JWT остаётся в `sessionStorage` вкладки. Клиент перечитывает профиль и данные с сервера. Брони сохраняются в PostgreSQL |
-| Как убедиться, что проблема действительно в правах, а не во входе? | 401 указывает на проблему аутентификации. 403 означает, что пользователь известен, но операция требует координатора. Для чужой брони запрос владельца возвращает 404 |
-| Что можно улучшить следующим этапом? | Подтверждать владение почтой через университетский провайдер и добавить браузерный тест полного пути «план → вход → слот → отмена» |
+| Why is it not enough to hide the button for a taken slot? | The user sees a snapshot of availability. Another request may arrive between reading and confirmation. The unique index makes the final decision on write |
+| What happens if the same request is sent twice? | The first successful insert returns 201. While the booking is active, another insert for the same room, date and time gives 409 |
+| Why have both an index and a lock? | The index guarantees uniqueness. The room row lock also coordinates booking with archiving and with changes that affect capacity |
+| Why doesn't cancellation delete the record? | The user keeps their history. The cancellation flag removes the record from the partial index and frees the time |
+| Can a reader make themselves a coordinator through a request? | The public model rejects the extra role field, and catalogue operations check the role in the database on the server |
+| Does the email ending prove that the address belongs to a student? | It restricts the allowed login format. Confirming ownership of the mailbox would require an email confirmation or university SSO |
+| Where is capacity determined, and why does C2 accept 25 people? | The `details` function uses the type and floor. The second-floor conference hall has a minimum of 20 and no domain-specific maximum |
+| What happens after a room on the plan is renamed? | The geometric area is linked through `map_position`; the text comes from the current API response. The same physical room opens |
+| What does the browser keep if the user reloads the page? | The JWT stays in the tab's `sessionStorage`. The client reads the profile and data from the server again. Bookings are kept in PostgreSQL |
+| How can you tell that the problem is permissions rather than sign-in? | 401 indicates an authentication problem. 403 means the user is known but the operation requires a coordinator. For someone else's booking, the owner query returns 404 |
+| What could be improved next? | Confirm email ownership through the university provider and add a browser test of the full path "plan → sign-in → slot → cancellation" |
 
-### Привязка к критериям оценки
+### Mapping to the assessment criteria
 
-| Критерий | Баллы в задании | Что предъявить |
+| Criterion | Points in the assignment | What to present |
 |---|---:|---|
-| Фронтенд и доступность | 6 | Карта этажей, кнопки с подписями, клавиатурный фокус, состояния загрузки, пустой истории и ошибки |
-| FastAPI и интеграция | 8 | Один запрос из вкладки Network, тот же маршрут в Swagger и соответствующая функция Python |
-| PostgreSQL и сохранность данных | 6 | Таблицы, внешние ключи, частичный уникальный индекс, история после перезапуска |
-| Аутентификация и авторизация | 8 | Регистрация SDU, JWT, роль координатора, проверка владельца записи |
-| Надёжность, тесты и воспроизводимость | 4 | Тестовая PostgreSQL, два одновременных запроса, команды запуска из README |
-| Индивидуальное объяснение и защита | 8 | Каждый участник объясняет свой фактический вклад и показывает проверку результата |
-| **Итого по критериям** | **40** | Баллы выставляются по результатам защиты |
+| Front end and accessibility | 6 | Floor map, labelled buttons, keyboard focus, loading, empty-history and error states |
+| FastAPI and integration | 8 | One request from the Network tab, the same route in Swagger and the corresponding Python function |
+| PostgreSQL and data persistence | 6 | Tables, foreign keys, the partial unique index, history after a restart |
+| Authentication and authorisation | 8 | SDU registration, JWT, the coordinator role, the record ownership check |
+| Reliability, tests and reproducibility | 4 | Test PostgreSQL, two simultaneous requests, the run commands from the README |
+| Individual explanation and defence | 8 | Each member explains their actual contribution and shows how the result was checked |
+| **Total for the criteria** | **40** | Points are awarded based on the defence |

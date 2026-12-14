@@ -74,6 +74,8 @@ const messages = {
   groupOne: {"ru": "Комната для групповых занятий №1", "kk": "Топтық жұмыс бөлмесі №1", "en": "Group study room 1"},
   groupTwo: {"ru": "Комната для групповых занятий №2", "kk": "Топтық жұмыс бөлмесі №2", "en": "Group study room 2"},
   largeHall: {"ru": "Большой конференц-зал", "kk": "Үлкен конференц-зал", "en": "Large conference hall"},
+  groupCode: {"ru": "Г", "kk": "Т", "en": "G"},
+  hallCode: {"ru": "К", "kk": "К", "en": "C"},
   floorLabel: {"ru": "{n} этаж", "kk": "{n}-қабат", "en": "Floor {n}"},
   people: {"ru": "участников", "kk": "қатысушы", "en": "participants"},
   required: {"ru": "Заполните это поле.", "kk": "Бұл өрісті толтырыңыз.", "en": "Fill in this field."},
