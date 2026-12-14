@@ -178,11 +178,11 @@ function manage(room) {
 }
 function roomCard(room) {
   const card = node("article");
-  if (room.floor === 2) card.append(node("div",capacity(room),"illustration"));
+  if (room.floor === 2 && room.kind !== "conference") card.append(node("div",capacity(room),"illustration"));
   else {
     const img = node("img");
     img.alt = "";
-    img.src = room.kind === "conference" ? "/hall.jpg" : room.id === 2 ? "/group.jpg" : "/group-door.jpg";
+    img.src = room.kind === "conference" ? (room.floor === 2 ? "/large-hall.jpg" : "/hall.jpg") : room.id === 2 ? "/group.jpg" : "/group-door.jpg";
     card.append(img);
   }
   card.append(node("small",floorLabel(room.floor)),node("h3",roomName(room.name)),node("p",peopleLabel(capacity(room))));
@@ -205,8 +205,8 @@ function bookingCard(b) {
 }
 // Coordinates follow the supplied plans. Each label opens the catalogue booking flow.
 const layouts = {
-  1: [["small1", "Г1"], ["small2", "Г2"], ["hall1", "К1"]],
-  2: [["hall2", "К2"]],
+  1: [["small1", "groupCode", 1], ["small2", "groupCode", 2], ["hall1", "hallCode", 1]],
+  2: [["hall2", "hallCode", 2]],
 };
 let mapFloor = 1;
 function drawPlan(rooms) {
@@ -228,7 +228,8 @@ function drawPlan(rooms) {
   for (let i = 0; i < 6; i++) desks.append(node("i"));
   map.append(desks);
   key.replaceChildren();
-  for (const [position, code] of layouts[mapFloor]) {
+  for (const [position, prefix, number] of layouts[mapFloor]) {
+    const code = t(prefix) + number;
     const room = rooms.find(r => r.map_position === position && r.floor === mapFloor);
     if (!room) continue;
     const open = () => booking(room);
