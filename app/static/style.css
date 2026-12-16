@@ -13,3 +13,4 @@ dialog{border:1px solid #d9cfdf;border-radius:20px;padding:32px;width:min(92vw,4
 
 nav #language{width:auto;min-height:40px;border-color:var(--line);font-weight:550;color:var(--ink);cursor:pointer}
 @media(max-width:900px){header{flex-wrap:wrap;padding-block:12px}nav{max-width:100%}}
+.qr{display:grid;place-items:center;margin:8px 0}.qr svg{width:min(100%,260px);height:auto;background:white}

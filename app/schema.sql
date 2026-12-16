@@ -57,3 +57,6 @@ BEGIN
         INSERT INTO schema_updates VALUES ('floor_plans');
     END IF;
 END $$;
+
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS code uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS checked_in_at timestamptz;

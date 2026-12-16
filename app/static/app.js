@@ -194,14 +194,47 @@ function roomCard(room) {
 }
 function bookingCard(b) {
   const card = node("article");
-  card.append(node("small",b.cancelled ? t("cancelled") : t("confirmed")),node("h3",roomName(b.room_name)),
-    node("p",new Intl.DateTimeFormat(language, {dateStyle:"medium", timeZone:"UTC"}).format(new Date(b.day + "T00:00:00Z")) + " · " + b.starts_at.slice(0,5)),node("p",peopleLabel(b.participants)));
-  if (!b.cancelled) card.append(button(t("cancelBooking"), async () => {
+  card.append(node("small",b.cancelled ? t("cancelled") : b.checked_in_at ? t("checkedIn") : t("confirmed")),node("h3",roomName(b.room_name)),
+    node("p",dayLabel(b.day) + " · " + b.starts_at.slice(0,5)),node("p",peopleLabel(b.participants)));
+  if (b.cancelled || b.checked_in_at) return card;
+  const actions = node("div",undefined,"actions");
+  actions.append(button(t("showQr"), () => showQr(b), "primary"), button(t("cancelBooking"), async () => {
     if (!confirm(t("confirmCancel"))) return;
     try { await api("/bookings/" + b.id + "/cancel","POST"); await render(); }
     catch (err) { $("status").textContent = err.message; }
   }));
+  card.append(actions);
   return card;
+}
+function dayLabel(day) {
+  return new Intl.DateTimeFormat(language, {dateStyle:"medium", timeZone:"UTC"}).format(new Date(day + "T00:00:00Z"));
+}
+async function showQr(b) {
+  dialog(t("qrTitle"), `<p>${t("qrHint")}</p><div class="qr"></div>`);
+  $("message").textContent = t("wait");
+  try {
+    const qr = await api("/bookings/" + b.id + "/qr");
+    $("body").querySelector(".qr").innerHTML = qr.svg;
+    $("message").textContent = roomName(b.room_name) + " · " + dayLabel(b.day) + " · " + b.starts_at.slice(0,5);
+  } catch (err) { $("message").textContent = err.message; }
+}
+async function checkIn(code) {
+  if (!user) return auth(false, () => checkIn(code));
+  dialog(t("checkInTitle"), "");
+  $("message").textContent = t("wait");
+  try {
+    const b = await api("/bookings/check-in/" + code);
+    const state = b.cancelled ? t("cancelled") : b.checked_in_at ? t("checkedIn") : t("confirmed");
+    $("body").append(node("p", roomName(b.room_name) + " · " + dayLabel(b.day) + " · " + b.starts_at.slice(0,5)),
+      node("p", b.username + " · " + peopleLabel(b.participants)), node("p", state));
+    $("message").textContent = "";
+    if (b.cancelled || b.checked_in_at) return;
+    $("body").append(button(t("checkIn"), async event => {
+      event.target.disabled = true;
+      try { await api("/bookings/check-in/" + code, "POST"); $("message").textContent = t("checkInDone"); }
+      catch (err) { $("message").textContent = err.message; event.target.disabled = false; }
+    }, "primary"));
+  } catch (err) { $("message").textContent = err.message; }
 }
 // Coordinates follow the supplied plans. Each label opens the catalogue booking flow.
 const layouts = {
@@ -288,9 +321,12 @@ languageSelect.onchange = () => {
 translatePage();
 modal.querySelector(".close").onclick = () => modal.close();
 (async () => {
+  const pending = new URLSearchParams(location.search).get("checkin");
+  if (pending) history.replaceState(null, "", "/");
   if (token()) {
     try { user = await api("/auth/me"); }
     catch (err) { $("status").textContent = err.message; }
   }
   await render();
+  if (pending) checkIn(pending);
 })();
