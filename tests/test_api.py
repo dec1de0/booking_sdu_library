@@ -138,3 +138,33 @@ def test_email_case(client):
     data = {"username": username, "password": "example-password"}
     assert client.post("/auth/register", json=data).json()["username"] == username.lower()
     assert client.post("/auth/login", json={**data, "username": username.lower()}).status_code == 200
+
+
+def test_qr_check_in(client):
+    admin, owner, other = account(client, True), account(client), account(client)
+    rid = client.get("/rooms").json()[0]["id"]
+    days = [date.today() + timedelta(days=n) for n in range(3)]
+    free = {d: [s["starts_at"] for s in client.get(f"/rooms/{rid}/slots", params={"day": d.isoformat()}).json()
+                if s["available"]] for d in days}
+    today = bool(free[days[0]])
+    day = next(d for d in days if free[d])
+    start = free[day][0]
+    uid = client.get("/auth/me", headers=owner).json()["id"]
+    with psycopg.connect(os.environ["DATABASE_URL"]) as db:
+        bid = db.execute("""INSERT INTO bookings (user_id, room_id, day, starts_at, participants)
+                            VALUES (%s,%s,%s,%s,10) RETURNING id""", (uid, rid, day, start)).fetchone()[0]
+    booking = client.get("/bookings/me", headers=owner).json()[0]
+    assert booking["id"] == bid and booking["checked_in_at"] is None
+    assert client.get(f"/bookings/{bid}/qr", headers=other).status_code == 404
+    qr = client.get(f"/bookings/{bid}/qr", headers=owner).json()
+    code = booking["code"]
+    assert qr["url"].endswith("?checkin=" + code) and qr["svg"].startswith("<svg")
+    assert client.post(f"/bookings/check-in/{code}", headers=owner).status_code == 403
+    assert client.get(f"/bookings/check-in/{code}", headers=admin).json()["room_name"]
+    first = client.post(f"/bookings/check-in/{code}", headers=admin)
+    if today:
+        assert first.status_code == 200 and first.json()["checked_in_at"]
+        assert client.post(f"/bookings/check-in/{code}", headers=admin).status_code == 409
+    else:
+        assert first.status_code == 422
+    assert client.get(f"/bookings/check-in/{uuid4()}", headers=admin).status_code == 404

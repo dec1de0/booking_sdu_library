@@ -71,6 +71,16 @@ const messages = {
   futureSlot: {"ru": "Выберите будущий слот из расписания", "kk": "Кестеден алдағы уақытты таңдаңыз", "en": "Choose a future time from the schedule"},
   slotTaken: {"ru": "Этот слот уже занят", "kk": "Бұл уақыт бос емес", "en": "This time is already booked"},
   bookingMissing: {"ru": "Бронирование не найдено", "kk": "Бронь табылмады", "en": "Booking not found"},
+  showQr: {"ru": "QR-код", "kk": "QR-код", "en": "QR code"},
+  qrTitle: {"ru": "QR-код брони", "kk": "Броньның QR-коды", "en": "Booking QR code"},
+  qrHint: {"ru": "Покажите этот код библиотекарю, когда придёте в помещение.", "kk": "Бөлмеге келгенде осы кодты кітапханашыға көрсетіңіз.", "en": "Show this code to the librarian when you arrive."},
+  checkInTitle: {"ru": "Подтверждение брони", "kk": "Броньды растау", "en": "Booking check-in"},
+  checkIn: {"ru": "Подтвердить приход", "kk": "Келуді растау", "en": "Confirm arrival"},
+  checkInDone: {"ru": "Приход подтверждён.", "kk": "Келу расталды.", "en": "Arrival confirmed."},
+  checkedIn: {"ru": "Посещение подтверждено", "kk": "Келу расталды", "en": "Checked in"},
+  bookingCancelled: {"ru": "Бронь отменена", "kk": "Броньның күші жойылған", "en": "This booking was cancelled"},
+  alreadyCheckedIn: {"ru": "Бронь уже подтверждена", "kk": "Бронь бұрын расталған", "en": "This booking is already checked in"},
+  notToday: {"ru": "Подтвердить можно только в день брони", "kk": "Тек бронь күні растауға болады", "en": "Check-in is only possible on the booking day"},
   groupOne: {"ru": "Комната для групповых занятий №1", "kk": "Топтық жұмыс бөлмесі №1", "en": "Group study room 1"},
   groupTwo: {"ru": "Комната для групповых занятий №2", "kk": "Топтық жұмыс бөлмесі №2", "en": "Group study room 2"},
   largeHall: {"ru": "Большой конференц-зал", "kk": "Үлкен конференц-зал", "en": "Large conference hall"},
@@ -111,7 +121,8 @@ function roomName(name) {
 }
 
 const errorMessages = new Map(["roomMissing", "roomInUse", "unauthorized", "emailTaken",
-  "coordinatorOnly", "wrongSize", "futureSlot", "slotTaken", "bookingMissing", "emailDomain"]
+  "coordinatorOnly", "wrongSize", "futureSlot", "slotTaken", "bookingMissing", "emailDomain",
+  "bookingCancelled", "alreadyCheckedIn", "notToday"]
   .map(key => [messages[key].ru, key]));
 
 function apiMessage(detail) {
